@@ -23,6 +23,12 @@ import requests
 _AVAILABILITY: dict[str, tuple[float, bool]] = {}
 _AVAILABILITY_TTL = 10.0
 
+# `/object_info` is ~2 MB on this server and the Studio probes several model
+# entries per provider-catalog request. Fetch it once and reuse briefly rather
+# than issuing one request per loader node (which made a catalog call hang).
+_MODELS: dict[str, tuple[float, dict[str, list[str]]]] = {}
+_MODELS_TTL = 60.0
+
 
 class ComfyUIError(Exception):
     """Raised when ComfyUI returns an error or times out.
@@ -219,14 +225,20 @@ class ComfyUIClient:
             "CLIPLoaderGGUF": ("clip_name", "clip"),
             "LoraLoaderModelOnly": ("lora_name", "loras"),
         }
-        result: dict[str, list[str]] = {}
-        for node_class, (field, group) in node_to_key.items():
-            try:
-                resp = requests.get(
-                    f"{self.server_url}/object_info/{node_class}", timeout=10
-                )
-                resp.raise_for_status()
-                data = resp.json()
+        result: dict[str, list[str]] = {
+            group: [] for _, group in node_to_key.values()
+        }
+        cached = _MODELS.get(self.server_url)
+        if cached is not None and time.monotonic() - cached[0] < _MODELS_TTL:
+            return copy.deepcopy(cached[1])
+
+        try:
+            # One full /object_info request is dramatically faster than seven
+            # /object_info/<node> calls on a server with many custom nodes.
+            resp = requests.get(f"{self.server_url}/object_info", timeout=15)
+            resp.raise_for_status()
+            data = resp.json()
+            for node_class, (field, group) in node_to_key.items():
                 options = (
                     data.get(node_class, {})
                     .get("input", {})
@@ -238,10 +250,10 @@ class ComfyUIClient:
                     for option in options:
                         if option not in bucket:
                             bucket.append(option)
-                else:
-                    result.setdefault(group, [])
-            except Exception:
-                result.setdefault(group, [])
+        except Exception:
+            pass
+
+        _MODELS[self.server_url] = (time.monotonic(), copy.deepcopy(result))
         return result
 
     def check_models(self, required: list[str]) -> tuple[list[str], list[str]]:
