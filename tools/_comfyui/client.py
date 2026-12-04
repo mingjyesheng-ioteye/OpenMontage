@@ -534,6 +534,7 @@ class ComfyUIClient:
         interval: int = 5,
         resume_prompt_id: str | None = None,
         on_progress: Callable[[dict], None] | None = None,
+        on_submitted: Callable[[dict], None] | None = None,
     ) -> list[Path]:
         """Submit → wait → download.  Returns list of artifact paths.
 
@@ -553,16 +554,26 @@ class ComfyUIClient:
         self.last_timing = None
         t0 = time.perf_counter()
         prompt_id = resume_prompt_id or self.submit(workflow)
+        if on_submitted is not None:
+            try:
+                on_submitted({
+                    "prompt_id": prompt_id,
+                    "client_id": self.client_id,
+                    "server_url": self.server_url,
+                })
+            except Exception as exc:
+                raise ComfyUIError(f"Could not checkpoint submitted prompt: {exc}", prompt_id=prompt_id) from exc
         t_submitted = time.perf_counter()
-        if resume_prompt_id:
-            # A prompt resumed by a new client instance was submitted with the
-            # original instance's client_id, so its websocket events are not
-            # guaranteed to reach this socket. Poll authoritative history.
-            entry = self.poll(prompt_id, timeout=timeout, interval=interval)
-        else:
-            entry = self._wait(
-                prompt_id, timeout=timeout, interval=interval, on_progress=on_progress
-            )
+        try:
+            if resume_prompt_id:
+                # A new client's websocket cannot observe the original client's events.
+                entry = self.poll(prompt_id, timeout=timeout, interval=interval)
+            else:
+                entry = self._wait(
+                    prompt_id, timeout=timeout, interval=interval, on_progress=on_progress
+                )
+        except Exception as exc:
+            raise ComfyUIError(str(exc), prompt_id=prompt_id) from exc
         t_polled = time.perf_counter()
 
         outputs = entry.get("outputs", {})
@@ -579,7 +590,8 @@ class ComfyUIClient:
         if not items:
             raise ComfyUIError(
                 f"No output artifacts on node {output_node}. "
-                f"Available nodes: {list(outputs.keys())}"
+                f"Available nodes: {list(outputs.keys())}",
+                prompt_id=prompt_id,
             )
 
         paths: list[Path] = []
@@ -589,12 +601,15 @@ class ComfyUIClient:
                 target = dest
             else:
                 target = dest.with_stem(f"{dest.stem}_{i:03d}").with_suffix(suffix)
-            self.download(
-                item["filename"],
-                item.get("subfolder", ""),
-                target,
-                item.get("type", "output"),
-            )
+            try:
+                self.download(
+                    item["filename"],
+                    item.get("subfolder", ""),
+                    target,
+                    item.get("type", "output"),
+                )
+            except Exception as exc:
+                raise ComfyUIError(f"Output download failed: {exc}", prompt_id=prompt_id) from exc
             paths.append(target)
         t_downloaded = time.perf_counter()
         exec_s = history_execution_seconds(entry)

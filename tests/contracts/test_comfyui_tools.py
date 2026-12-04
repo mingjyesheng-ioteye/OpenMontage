@@ -26,6 +26,52 @@ from tools.tool_registry import ToolRegistry
 from tools.video.video_selector import VideoSelector
 from tools.video.comfyui_video import ComfyUIVideo
 
+
+def test_submitted_prompt_is_checkpointed_before_wait_and_kept_on_download_error(tmp_path, monkeypatch):
+    from tools._comfyui.client import ComfyUIClient, ComfyUIError
+
+    client = ComfyUIClient()
+    client.server_url = "http://localhost:8188"
+    events = []
+    monkeypatch.setattr(client, "submit", lambda workflow: events.append("submit") or "owned-id")
+
+    def wait(prompt_id, **kwargs):
+        events.append("wait")
+        return {"outputs": {"1": {"video": [{"filename": "clip.mp4"}]}}}
+
+    monkeypatch.setattr(client, "_wait", wait)
+    monkeypatch.setattr(client, "download", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(ComfyUIError) as failure:
+        client.generate({}, "1", tmp_path / "video.mp4",
+                        on_submitted=lambda data: events.append(data["prompt_id"]))
+    assert events == ["submit", "owned-id", "wait"]
+    assert failure.value.prompt_id == "owned-id"
+
+
+def test_checkpoint_failure_does_not_lose_submitted_prompt(tmp_path, monkeypatch):
+    from tools._comfyui.client import ComfyUIClient, ComfyUIError
+
+    client = ComfyUIClient()
+    monkeypatch.setattr(client, "submit", lambda workflow: "owned-id")
+    with pytest.raises(ComfyUIError) as failure:
+        client.generate({}, "1", tmp_path / "video.mp4",
+                        on_submitted=lambda data: (_ for _ in ()).throw(OSError("disk full")))
+    assert failure.value.prompt_id == "owned-id"
+
+
+def test_h3_reference_slots_and_last_frame_are_wired_without_changing_model(tmp_path, monkeypatch):
+    tool = ComfyUIVideo()
+    monkeypatch.setattr(tool._client, "upload_image", lambda path, name: name)
+    inputs = {"prompt": "<Picture 2> joins <Picture 1>", "reference_image_paths": ["first.png", "second.png"]}
+    graph, _ = tool._build_minimax_h3_local(inputs, 0, tmp_path / "r2v.mp4", "minimax_h3_ref2va_gguf")
+    assert graph["5"]["inputs"]["ref_images.ref_image_0"] == ["15", 0]
+    assert graph["5"]["inputs"]["ref_images.ref_image_1"] == ["16", 0]
+    graph, _ = tool._build_minimax_h3_local(
+        {"prompt": "finish here", "last_frame_path": "last.png"}, 0,
+        tmp_path / "fl2v.mp4", "minimax_h3_local_gguf",
+    )
+    assert graph["5"]["inputs"]["last_frame"] == ["25", 0]
+
 TOOLS = [ComfyUIImage, ComfyUIVideo, ComfyUIMusic]
 WORKFLOW_DIR = Path(__file__).resolve().parent.parent.parent / "tools" / "_comfyui" / "workflows"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent

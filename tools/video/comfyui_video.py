@@ -102,6 +102,36 @@ for _h3_spec in _H3_FAMILIES.values():
 _H3_FPS = 24
 
 
+def h3_frame_count(retained_frames: int) -> int:
+    """Cover an edit interval on H3's native grid without shortening it."""
+    if retained_frames < 1 or retained_frames > 345:
+        raise ValueError("H3 shot intervals must contain 1-345 retained frames.")
+    return max(124, 5 + ((retained_frames - 5 + 16) // 17) * 17)
+
+
+def h3_workflow_profiles() -> dict[str, dict[str, Any]]:
+    """Public bundled workflow contracts, independent of server availability."""
+    return {
+        family: {
+            "required_models": list(spec["required_models"]),
+            "required_nodes": sorted({
+                node["class_type"]
+                for node in ComfyUIClient.load_workflow(_WORKFLOWS / spec["workflow"]).values()
+            }),
+            "workflow": str(_WORKFLOWS / spec["workflow"]),
+            "requires_reference": spec["requires_reference"],
+            "fps": 24,
+            "min_num_frames": 124,
+            "max_num_frames": 345,
+            "frame_step": 17,
+            "frame_offset": 5,
+            "resolution_multiple": 32,
+            "adapter": "native_h3",
+        }
+        for family, spec in _H3_FAMILIES.items()
+    }
+
+
 def _snap32(value: Any) -> int:
     """Round *value* down to a multiple of 32 (H3/Qwen latent grid)."""
     value = max(32, int(value))
@@ -256,6 +286,15 @@ class ComfyUIVideo(BaseTool):
             "reference_image_path": {
                 "type": "string",
                 "description": "Local path to reference image (for image_to_video)",
+            },
+            "reference_image_paths": {
+                "type": "array", "maxItems": 9,
+                "items": {"type": "string"},
+                "description": "Ordered identity references for bundled H3 ref2va; prompt tags use Picture 1-9.",
+            },
+            "last_frame_path": {
+                "type": "string",
+                "description": "Optional last-frame composition anchor for bundled H3 fl2va.",
             },
             "reference_image_url": {
                 "type": "string",
@@ -616,7 +655,9 @@ class ComfyUIVideo(BaseTool):
                     ),
                 )
         start = time.time()
-        seed = inputs.get("seed") or ComfyUIClient.random_seed()
+        seed = inputs.get("seed")
+        if seed is None:
+            seed = ComfyUIClient.random_seed()
         output_path = Path(
             inputs.get("output_path", f"comfyui_video_{operation}_{seed}.mp4")
         )
@@ -657,14 +698,17 @@ class ComfyUIVideo(BaseTool):
                 interval=10,
                 resume_prompt_id=inputs.get("resume_prompt_id"),
                 on_progress=self._log_progress,
+                **({"on_submitted": inputs["_submitted_callback"]}
+                   if callable(inputs.get("_submitted_callback")) else {}),
             )
 
         except ComfyUIError as exc:
             data = {"prompt_id": exc.prompt_id} if exc.prompt_id else {}
             if exc.prompt_id:
                 error_msg = (
-                    f"{exc}\n\nThis job was NOT cancelled and is very likely still "
-                    f"running server-side. To recover it without resubmitting, call "
+                    f"{exc}\n\nThe client did not request cancellation. The backend "
+                    f"job state is unknown; a server crash can lose its queue and history. "
+                    f"To recover a prompt that still exists without resubmitting, call "
                     f"execute() again with resume_prompt_id={exc.prompt_id!r} "
                     f"(and a longer timeout_seconds if it needs more time), or poll "
                     f"GET {{COMFYUI_SERVER_URL}}/history/{exc.prompt_id} directly."
@@ -864,6 +908,13 @@ class ComfyUIVideo(BaseTool):
 
         ref_path = inputs.get("reference_image_path")
         ref_url = inputs.get("reference_image_url")
+        references = inputs.get("reference_image_paths") or []
+        if not isinstance(references, list) or len(references) > 9:
+            raise ComfyUIError("H3 accepts at most nine reference images.")
+        if references:
+            if not spec["requires_reference"]:
+                raise ComfyUIError("Multiple identity references require the ref2va workflow.")
+            ref_path = references[0]
         needs_reference = spec["requires_reference"] or (
             inputs.get("operation", "text_to_video") == "image_to_video"
         )
@@ -890,6 +941,18 @@ class ComfyUIVideo(BaseTool):
                 workflow["5"]["inputs"]["ref_images.ref_image_0"] = ["15", 0]
             else:
                 workflow["5"]["inputs"]["first_frame"] = ["15", 0]
+        for index, path in enumerate(references[1:], start=1):
+            node_id = str(15 + index)
+            name = self._client.upload_image(Path(path), f"om_{output_path.stem}_{index}.png")
+            workflow[node_id] = {"class_type": "LoadImage", "inputs": {"image": name}}
+            workflow["5"]["inputs"][f"ref_images.ref_image_{index}"] = [node_id, 0]
+        last_frame = inputs.get("last_frame_path")
+        if last_frame:
+            if spec["requires_reference"]:
+                raise ComfyUIError("Last-frame anchors require the fl2va workflow.")
+            name = self._client.upload_image(Path(last_frame), f"om_{output_path.stem}_last.png")
+            workflow["25"] = {"class_type": "LoadImage", "inputs": {"image": name}}
+            workflow["5"]["inputs"]["last_frame"] = ["25", 0]
 
         return workflow, spec["output_node"]
 
