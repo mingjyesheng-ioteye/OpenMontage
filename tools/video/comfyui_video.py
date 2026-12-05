@@ -72,12 +72,15 @@ _REQUIRED_MODELS_T2V = [
 # ref2va = reference-image conditioned (identity/style carried through sampling).
 _H3_FAMILIES: dict[str, dict[str, Any]] = {
     "minimax_h3_local_gguf": {
-        "workflow": "minimax-h3-fl2va-gguf-t2v.json",
-        "workflow_key": "minimax-h3-fl2va-gguf",
+        "workflow": "minimax-h3-fl2va-hyperflow-flash-gguf-t2v.json",
+        "workflow_key": "minimax-h3-fl2va-hyperflow-flash-gguf",
         "output_node": "14",
-        "denoiser": "minimax_h3_fl2va_pruned-Q8_0.gguf",
-        "model_name": "minimax-h3-fl2va-pruned-q8_0-gguf",
+        "denoiser": "minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf",
+        "model_name": "minimax-h3-fl2va-hyperflow-flash-14b-q4_k_m-gguf",
         "requires_reference": False,
+        "default_steps": 6,
+        "min_steps": 4,
+        "max_steps": 8,
     },
     "minimax_h3_ref2va_gguf": {
         "workflow": "minimax-h3-ref2va-gguf-i2v.json",
@@ -201,8 +204,8 @@ class ComfyUIVideo(BaseTool):
         "(default http://localhost:8188).\n"
         "Bundled local WAN requires WAN 2.2 models and LightX2V LoRAs. Local "
         "MiniMax H3 requires its official model stack and exported API workflow; "
-        "model_family=minimax_h3_local_gguf ships a bundled GGUF fl2va workflow "
-        "(ComfyUI-GGUF, 24 fps, native stereo audio).\n"
+        "model_family=minimax_h3_local_gguf ships a bundled HyperFlow Flash GGUF "
+        "fl2va workflow (ComfyUI-GGUF, 6-step, 24 fps, native stereo audio).\n"
         "Gemini Omni, Seedance 2.5, and MiniMax H3 Partner Nodes require a "
         "logged-in Comfy account, credits, and network access.\n"
         "Running a separate ComfyUI instance for video? Set COMFYUI_VIDEO_SERVER_URL "
@@ -317,9 +320,10 @@ class ComfyUIVideo(BaseTool):
             },
             "steps": {
                 "type": "integer",
-                "default": 20,
+                "default": 6,
                 "description": (
-                    "Sampling steps for the bundled MiniMax H3 GGUF path. "
+                    "Sampling steps for the bundled MiniMax H3 GGUF path "
+                    "(HyperFlow Flash accepts 4-8; 6 balances speed and quality). "
                     "Ignored by the bundled WAN 2.2 4-step workflows."
                 ),
             },
@@ -479,7 +483,7 @@ class ComfyUIVideo(BaseTool):
         info["bundled_model_stacks"] = {
             "text_to_video": BUNDLED_MODEL_STACKS["wan22-t2v-4step"],
             "image_to_video": BUNDLED_MODEL_STACKS["wan22-i2v-4step"],
-            "minimax_h3_local_gguf": BUNDLED_MODEL_STACKS["minimax-h3-fl2va-gguf"],
+            "minimax_h3_local_gguf": BUNDLED_MODEL_STACKS["minimax-h3-fl2va-hyperflow-flash-gguf"],
             "minimax_h3_ref2va_gguf": BUNDLED_MODEL_STACKS["minimax-h3-ref2va-gguf"],
         }
         info["resource_profile_note"] = (
@@ -540,12 +544,10 @@ class ComfyUIVideo(BaseTool):
     def estimate_runtime(self, inputs: dict[str, Any]) -> float:
         operation = inputs.get("operation", "text_to_video")
         if str(inputs.get("model_family")) in _H3_FAMILIES:
-            # ~20 steps of a 20B-class denoiser plus the 27GB text encoder on
-            # a local GPU; measured 2 min for a 1.6 s / 8-step probe, so a
-            # 5 s / 20-step clip is a 10-20 min class render. Reference
-            # conditioning keeps the reference tokens in every step.
-            family = str(inputs.get("model_family"))
-            return 1200.0 if _H3_FAMILIES[family]["requires_reference"] else 900.0
+            # 4-8 steps of a 14B-class denoiser plus the 27GB text encoder on
+            # a local GPU. HyperFlow Flash at 1344x768x124 measured ~13 min for
+            # 6 steps; reference conditioning keeps tokens in every step.
+            return 1200.0
         if operation == "image_to_video":
             return 210.0  # ~3.5 min
         return 240.0  # ~4 min
@@ -883,7 +885,9 @@ class ComfyUIVideo(BaseTool):
         width = _snap32(inputs.get("width", 1344))
         height = _snap32(inputs.get("height", 768))
         length = _h3_length(inputs)
-        steps = int(inputs.get("steps", 20))
+        steps = int(inputs.get("steps") or spec.get("default_steps", 20))
+        if "min_steps" in spec or "max_steps" in spec:
+            steps = max(int(spec.get("min_steps", 1)), min(steps, int(spec.get("max_steps", steps))))
 
         workflow = ComfyUIClient.load_workflow(_WORKFLOWS / spec["workflow"])
         workflow = ComfyUIClient.patch_workflow(

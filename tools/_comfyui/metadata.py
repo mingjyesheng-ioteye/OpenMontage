@@ -101,6 +101,41 @@ BUNDLED_MODEL_STACKS: dict[str, list[dict[str, Any]]] = {
             ),
         },
     ],
+    "minimax-h3-fl2va-hyperflow-flash-gguf": [
+        {
+            "role": "diffusion_model",
+            "name": "minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf",
+            "quantization": "Q4_K_M GGUF (HyperFlow Flash)",
+            "loader_node": "HyperFlowGGUFLoader",
+            "destination_hint": "ComfyUI/models/diffusion_models/",
+            "download_url": (
+                "https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash/tree/main/fl2va_gguf"
+            ),
+        },
+        {
+            "role": "text_encoder",
+            "name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+            "quantization": "INT8 ConvRot",
+            "destination_hint": "ComfyUI/models/text_encoders/",
+            "download_url": "https://huggingface.co/Comfy-Org/MiniMax-H3",
+        },
+        {
+            "role": "video_vae",
+            "name": "minimax_h3_video_vae_fp16.safetensors",
+            "destination_hint": "ComfyUI/models/vae/",
+            "download_url": (
+                "https://huggingface.co/unsloth/MiniMax-H3-GGUF/tree/main/vae"
+            ),
+        },
+        {
+            "role": "audio_vae",
+            "name": "minimax_h3_audio_vae_fp32.safetensors",
+            "destination_hint": "ComfyUI/models/vae/",
+            "download_url": (
+                "https://huggingface.co/unsloth/MiniMax-H3-GGUF/tree/main/vae"
+            ),
+        },
+    ],
     "minimax-h3-ref2va-gguf": [
         {
             "role": "diffusion_model",
